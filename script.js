@@ -9,8 +9,46 @@ let currentQuestion = 0;
 let score = 0;
 let previousScores = JSON.parse(localStorage.getItem('medQuizScores')) || {};
 
-// Fetch Questions from Google Gemini API
+// Cache DOM elements to avoid repeated queries
+const domCache = {
+  loginContainer: null,
+  quizContainer: null,
+  resultContainer: null,
+  username: null,
+  topicSelect: null,
+  questionNumber: null,
+  question: null,
+  options: null,
+  score: null,
+  finalScore: null,
+  previousScore: null
+};
+
+// Initialize DOM cache
+function initDomCache() {
+  domCache.loginContainer = document.getElementById('loginContainer');
+  domCache.quizContainer = document.getElementById('quizContainer');
+  domCache.resultContainer = document.getElementById('resultContainer');
+  domCache.username = document.getElementById('username');
+  domCache.topicSelect = document.getElementById('topicSelect');
+  domCache.questionNumber = document.getElementById('questionNumber');
+  domCache.question = document.getElementById('question');
+  domCache.options = document.getElementById('options');
+  domCache.score = document.getElementById('score');
+  domCache.finalScore = document.getElementById('finalScore');
+  domCache.previousScore = document.getElementById('previousScore');
+}
+
+// Question cache to avoid redundant API calls
+const questionCache = new Map();
+
+// Fetch Questions from Google Gemini API with caching
 async function fetchQuestions(topic) {
+  // Check cache first
+  if (questionCache.has(topic)) {
+    return questionCache.get(topic);
+  }
+
   const prompt = `Generate 10 medical multiple-choice questions about ${topic}. Format response as a JSON array containing objects with:
     - "question": string
     - "options": array of 4 strings
@@ -46,7 +84,12 @@ async function fetchQuestions(topic) {
       .replace(/```/g, '')
       .trim();
 
-    return JSON.parse(cleanedContent);
+    const parsedQuestions = JSON.parse(cleanedContent);
+    
+    // Cache the questions
+    questionCache.set(topic, parsedQuestions);
+    
+    return parsedQuestions;
   } catch (error) {
     console.error('API Error:', error);
     alert('Failed to load questions. Using backup questions.');
@@ -67,13 +110,18 @@ function backupQuestions() {
 
 // Attach function to global scope to avoid "startQuiz is not defined" error
 window.startQuiz = async function() {
-  currentUser = document.getElementById('username').value.trim();
+  // Initialize DOM cache on first run
+  if (!domCache.username) {
+    initDomCache();
+  }
+
+  currentUser = domCache.username.value.trim();
   if (!currentUser) {
     alert('Please enter your name');
     return;
   }
 
-  const topic = document.getElementById('topicSelect').value;
+  const topic = domCache.topicSelect.value;
 
   try {
     questions = await fetchQuestions(topic);
@@ -86,35 +134,54 @@ window.startQuiz = async function() {
     questions = backupQuestions();
   }
 
-  document.getElementById('loginContainer').classList.add('hidden');
-  document.getElementById('quizContainer').classList.remove('hidden');
+  domCache.loginContainer.classList.add('hidden');
+  domCache.quizContainer.classList.remove('hidden');
   showQuestion();
 };
 
-// Function to display a question
+// Function to display a question using DocumentFragment for better performance
 function showQuestion() {
   const question = questions[currentQuestion];
-  document.getElementById('questionNumber').textContent = `Question ${currentQuestion + 1} of ${questions.length}`;
-  document.getElementById('question').textContent = question.question;
+  domCache.questionNumber.textContent = `Question ${currentQuestion + 1} of ${questions.length}`;
+  domCache.question.textContent = question.question;
 
-  const optionsDiv = document.getElementById('options');
-  optionsDiv.innerHTML = '';
+  // Clear previous options
+  domCache.options.innerHTML = '';
+
+  // Use DocumentFragment for efficient batch DOM insertion
+  const fragment = document.createDocumentFragment();
 
   question.options.forEach((option, index) => {
     const optionDiv = document.createElement('div');
     optionDiv.className = 'option';
     optionDiv.textContent = option;
-    optionDiv.onclick = () => checkAnswer(index);
-    optionsDiv.appendChild(optionDiv);
+    optionDiv.dataset.index = index;
+    fragment.appendChild(optionDiv);
   });
 
-  document.getElementById('score').textContent = `Current Score: ${score}`;
+  domCache.options.appendChild(fragment);
+  domCache.score.textContent = `Current Score: ${score}`;
 }
 
-// Function to check the user's answer
+// Event delegation for option clicks - more efficient than individual handlers
+document.addEventListener('DOMContentLoaded', () => {
+  initDomCache();
+  
+  const optionsContainer = document.getElementById('options');
+  if (optionsContainer) {
+    optionsContainer.addEventListener('click', (event) => {
+      const optionElement = event.target.closest('.option');
+      if (optionElement && !optionElement.classList.contains('correct') && !optionElement.classList.contains('wrong')) {
+        checkAnswer(parseInt(optionElement.dataset.index));
+      }
+    });
+  }
+});
+
+// Function to check the user's answer - optimized to reduce DOM queries
 function checkAnswer(selectedIndex) {
   const question = questions[currentQuestion];
-  const options = document.getElementsByClassName('option');
+  const options = domCache.options.children;
 
   // Show correct/wrong answers
   options[question.correct].classList.add('correct');
@@ -138,20 +205,18 @@ function checkAnswer(selectedIndex) {
   }, 1500);
 }
 
-// Function to end the quiz
+// Function to end the quiz - optimized with cached DOM elements
 function endQuiz() {
-  document.getElementById('quizContainer').classList.add('hidden');
-  document.getElementById('resultContainer').classList.remove('hidden');
+  domCache.quizContainer.classList.add('hidden');
+  domCache.resultContainer.classList.remove('hidden');
 
   // Display final score
-  const finalScoreDiv = document.getElementById('finalScore');
-  finalScoreDiv.textContent = `Final Score: ${score}/100`;
+  domCache.finalScore.textContent = `Final Score: ${score}/100`;
 
   // Compare with previous score
-  const previousScoreDiv = document.getElementById('previousScore');
   const previousScore = previousScores[currentUser] || 0;
-  previousScoreDiv.textContent = `Previous Best: ${previousScore}/100`;
-  previousScoreDiv.style.color = score > previousScore ? "#2ecc71" : "#e74c3c";
+  domCache.previousScore.textContent = `Previous Best: ${previousScore}/100`;
+  domCache.previousScore.style.color = score > previousScore ? "#2ecc71" : "#e74c3c";
 
   // Update local storage if new high score
   if (score > previousScore) {
